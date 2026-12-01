@@ -183,7 +183,8 @@ final class RemoteAccess: ObservableObject {
     weak var server: PhoneSyncServer?
     weak var store: LibraryStore?
 
-    /// The pinned cloudflared release, and the SHA-256 of its darwin-arm64 asset.
+    /// The pinned cloudflared release, and the SHA-256 of its darwin-arm64 asset. This is the hash of the .tgz archive
+    /// as GitHub lists it for the asset, not the hash of the binary inside that the release notes list.
     static let cloudflaredVersion = "2026.11.2"
     static let cloudflaredSHA256 = "f6d58eeec91ad1ec5fd1f7e4a587303772929b2625be5d24068033851c36ff55"
 
