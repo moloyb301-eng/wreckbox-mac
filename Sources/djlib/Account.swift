@@ -1,5 +1,6 @@
 import AuthenticationServices
 import CommonCrypto
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -182,8 +183,14 @@ final class RemoteAccess: ObservableObject {
     weak var server: PhoneSyncServer?
     weak var store: LibraryStore?
 
+    /// The pinned cloudflared release, and the SHA-256 of its darwin-arm64 asset.
+    static let cloudflaredVersion = "2026.11.2"
+    static let cloudflaredSHA256 = "f6d58eeec91ad1ec5fd1f7e4a587303772929b2625be5d24068033851c36ff55"
+
+    // The version is part of the file name, so a binary from another release is never picked up.
     static var binary: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("WreckBox/cloudflared")
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("WreckBox/cloudflared-\(cloudflaredVersion)")
     }
 
     var enabled: Bool { UserDefaults.standard.bool(forKey: "useFromAnywhere") }
@@ -206,7 +213,7 @@ final class RemoteAccess: ObservableObject {
                 // A tunnel left behind by an earlier run (e.g. the app was force-quit) would keep an old address alive.
                 let stale = Process()
                 stale.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-                stale.arguments = ["-f", Self.binary.path]
+                stale.arguments = ["-f", Self.binary.deletingLastPathComponent().path + "/cloudflared"]
                 try? stale.run()
                 stale.waitUntilExit()
                 status = "Connecting…"
@@ -282,13 +289,31 @@ final class RemoteAccess: ObservableObject {
         status = "Downloading Cloudflare tunnel tool…"
         let dir = Self.binary.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let (tmp, resp) = try await URLSession.shared.download(from: URL(string: "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz")!)
+        let url = URL(string: "https://github.com/cloudflare/cloudflared/releases/download/\(Self.cloudflaredVersion)/cloudflared-darwin-arm64.tgz")!
+        let (tmp, resp) = try await URLSession.shared.download(from: url)
+        defer { try? FileManager.default.removeItem(at: tmp) }
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw AccountAPI.Failure(message: "download failed") }
+        // Verify the downloaded bytes before anything is unpacked or run.
+        let digest = SHA256.hash(data: try Data(contentsOf: tmp)).map { String(format: "%02x", $0) }.joined()
+        guard digest == Self.cloudflaredSHA256 else {
+            throw AccountAPI.Failure(message: "Cloudflare tunnel tool failed its checksum; it was not installed")
+        }
+        let unpack = FileManager.default.temporaryDirectory.appendingPathComponent("cloudflared-unpack-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: unpack, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: unpack) }
         let tar = Process()
         tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-xzf", tmp.path, "-C", dir.path]
+        tar.arguments = ["-xzf", tmp.path, "-C", unpack.path]
         try tar.run()
         tar.waitUntilExit()
+        guard tar.terminationStatus == 0 else { throw AccountAPI.Failure(message: "unpack failed") }
+        // Copy into place under a temporary name, so an interrupted copy is never mistaken for the tool.
+        let part = dir.appendingPathComponent("cloudflared-\(Self.cloudflaredVersion).part")
+        try? FileManager.default.removeItem(at: part)
+        try FileManager.default.copyItem(at: unpack.appendingPathComponent("cloudflared"), to: part)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: part.path)
+        try? FileManager.default.removeItem(at: Self.binary)
+        try FileManager.default.moveItem(at: part, to: Self.binary)
         guard FileManager.default.isExecutableFile(atPath: Self.binary.path) else { throw AccountAPI.Failure(message: "unpack failed") }
     }
 }
